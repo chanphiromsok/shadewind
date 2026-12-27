@@ -12,6 +12,7 @@
 #include <string>
 #include <folly/container/F14Map.h>
 #include <folly/dynamic.h>
+#include <functional>
 SHADEWIND_REACT_HEADERS_BEGIN
 #include <react/renderer/components/root/RootShadowNode.h>
 #include <react/renderer/components/text/ParagraphProps.h>
@@ -360,6 +361,12 @@ public:
   void setContextContainer(std::shared_ptr<const ContextContainer> container) {
     Lock lock(_mutex);
     _contextContainer = std::move(container);
+  }
+
+  // `request` starts a prewarm in the background. Called by a commit, on its thread, without the hook's lock. Set once, before the
+  // hook sees a commit.
+  void setPrewarmRequest(std::function<void()> request) {
+    _requestPrewarm = std::move(request);
   }
 
   // Interns the declared theme names in order, so slot ids are deterministic and a later typo cannot take a slot.
@@ -1307,6 +1314,7 @@ private:
   bool _stale = false;                  // such a registration happened since the last walk
   uint64_t _commits = 0;
   size_t _purgeAt = 1024;
+  std::function<void()> _requestPrewarm;
   HookStats _stats;
   RecolorCounters _recolor;
   std::shared_ptr<const ContextContainer> _contextContainer;

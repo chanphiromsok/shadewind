@@ -9,6 +9,7 @@
 //
 //   build/harness_bench            all scenarios, a table
 //   build/harness_bench --json     the same as JSON lines
+//   build/harness_bench --rerenders   only the re-renders after a switch
 //   BENCH_PROFILE=1 build/harness_bench --runs 3
 //                                  the current engine on the 2003-view screen only, in this process (no fork; BENCH_PROFILE=none:
 //                                  no engine, the same React work; BENCH_MOUNT_ONLY=1: the render scenario alone): for callgrind,
@@ -24,6 +25,7 @@
 #include <map>
 #include <numeric>
 #include <string>
+#include <type_traits>
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -348,6 +350,88 @@ void tabsBenchmark(int tabs, int cards, int runs) {
   record(sc, "unrelated React commit", e, reactAfter.median());
 }
 
+// A parent re-renders the whole screen after a switch (a state change high in the tree, React Compiler or memo not in the way), so
+// React sends every themed view the colours the switch already gave it. `carried`: 'hookDeferred' (the Uniwind adapter), where that
+// re-render is the commit that carries the switch; otherwise the engine's own commit switched the views first. `reattach`: the
+// adapter that takes the styles for new ones under another theme (App::rerenderAll). The switch after it, and the background prewarm
+// between them if anything asked for one, are timed too: work may not move there.
+template <typename EngineT>
+void rerenderBenchmark(int items, int runs, bool carried, bool reattach) {
+  EngineT engine;
+  Styles s;
+  App app(engine, kThemes, "light");
+  constexpr bool isCurrent = std::is_same_v<EngineT, CurrentEngine>;
+
+  app.setChecks(false);
+  app.mount({theirScreen(app, s, items)});
+  engine.prewarm();
+
+  Series switched, rerender, prewarm;
+  App::Work work;
+  int registered = 0;
+  int unregistered = 0;
+  bool asked = false;
+
+  // the last round is untimed and checked
+  for (int run = 0; run <= runs + 2; run++) {
+    const bool verify = run == runs + 2;
+    const std::string theme = run % 2 == 0 ? "dark" : "light";
+
+    if constexpr (isCurrent) {
+      engine.runPrewarmIfAsked();
+      registered = engine.registrations();
+      unregistered = engine.unregistrations();
+      app.setChecks(verify);
+    }
+
+    const auto t0 = Clock::now();
+
+    carried ? app.setThemeDeferred(theme) : app.setTheme(theme);
+
+    const auto t1 = Clock::now();
+
+    work = app.rerenderAll(reattach);
+
+    const auto t2 = Clock::now();
+
+    if constexpr (isCurrent) {
+      if (verify && app.lastReactCommit().stale + app.check().stale != 0) {
+        std::fprintf(stderr, "%d stale views after a re-render\n", app.check().stale);
+        std::exit(2);
+      }
+
+      registered = engine.registrations() - registered;
+      unregistered = engine.unregistrations() - unregistered;
+      asked = engine.runPrewarmIfAsked();
+    }
+
+    if (run >= 2 && !verify) {
+      switched.add(ms(t0, t1));
+      rerender.add(ms(t1, t2));
+      prewarm.add(ms(t2, Clock::now()));
+    }
+  }
+
+  const std::string sc = std::string(carried ? "a full re-render carries the switch" : "a full re-render after the switch") +
+      (reattach ? ", refs attached again" : ", refs kept") + " (2003 views)";
+  const std::string e = engine.name();
+
+  if (!carried) {
+    record(sc, "the switch before it", e, switched.median());
+  }
+
+  record(sc, "re-render: refs, commit, flush (JS thread)", e, rerender.median());
+
+  if constexpr (isCurrent) {
+    record(sc, "prewarm after it (background)", e, asked ? prewarm.median() : 0);
+    record(sc, "count: commits", e, work.commits);
+    record(sc, "count: views unregistered", e, unregistered);
+    record(sc, "count: views registered", e, registered);
+    record(sc, "count: views cloned by the hook", e, work.cloned);
+    record(sc, "count: props built on the JS thread", e, work.built);
+  }
+}
+
 void print() {
   const char* engines[] = {"none", "baseline", "current"};
 
@@ -379,7 +463,7 @@ void print() {
 
     for (const auto* e : engines) {
       if (row.byEngine.count(e)) {
-        const bool count = row.metric.find("stale") != std::string::npos;
+        const bool count = row.metric.find("stale") != std::string::npos || row.metric.starts_with("count: ");
 
         std::printf(count ? " %.0f |" : " %.3f ms |", row.byEngine.at(e));
       } else {
@@ -459,16 +543,28 @@ void isolated(const std::function<void()>& arm) {
   }
 }
 
+void rerenderArms(int runs) {
+  for (const bool carried : {false, true}) {
+    for (const bool reattach : {true, false}) {
+      isolated([&] { rerenderBenchmark<NoEngine>(1000, runs, carried, reattach); });
+      isolated([&] { rerenderBenchmark<CurrentEngine>(1000, runs, carried, reattach); });
+    }
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
   int runs = 15;
+  bool rerendersOnly = false;
 
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--json") == 0) {
       gJson = true;
     } else if (std::strcmp(argv[i], "--runs") == 0 && i + 1 < argc) {
       runs = std::atoi(argv[++i]);
+    } else if (std::strcmp(argv[i], "--rerenders") == 0) {
+      rerendersOnly = true;
     }
   }
 
@@ -483,6 +579,12 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (rerendersOnly) {
+    rerenderArms(runs);
+    print();
+    return 0;
+  }
+
   isolated([&] { theirBenchmark<NoEngine>(1000, runs); });
   isolated([&] { theirBenchmark<BaselineEngine>(1000, runs); });
   isolated([&] { theirBenchmark<CurrentEngine>(1000, runs); });
@@ -491,6 +593,7 @@ int main(int argc, char** argv) {
   isolated([&] { tabsBenchmark<BaselineEngine>(5, 400, runs); });
   isolated([&] { tabsBenchmark<CurrentEngine>(5, 400, runs); });
 
+  rerenderArms(runs);
   print();
 
   return 0;

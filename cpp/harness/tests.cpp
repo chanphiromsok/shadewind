@@ -291,6 +291,233 @@ TEST_F(Current, SwitchBackReusesTheRenderedPropsWithoutACopy) {
   EXPECT_EQ(app.check().stale, 0);
 }
 
+// ---- React re-renders themed views after a switch (a parent reads the theme): their props already hold the theme's values
+
+namespace {
+
+SharedColor colourOf(App& app, uint32_t value) {
+  SharedColor colour;
+
+  fromRawValue(*app.react().context(), app.react().surface(), RawValue(argb(value)), colour);
+
+  return colour;
+}
+
+// the colour each fragment of a committed Paragraph draws
+std::vector<SharedColor> drawnColours(const ShadowNode& paragraph) {
+  std::vector<SharedColor> colours;
+  const auto& state = static_cast<const ConcreteState<ParagraphState>&>(*paragraph.getState()).getData();
+
+  for (const auto& fragment : state.attributedString.getFragments()) {
+    colours.push_back(fragment.textAttributes.foregroundColor);
+  }
+
+  return colours;
+}
+
+} // namespace
+
+TEST_F(Current, RerenderAfterSwitchClonesNothing) {
+  App app(engine, kThemes, "light");
+
+  app.mount({screen(app, styles, 20)});
+  engine.runPrewarmIfAsked();
+
+  for (const auto* theme : {"dark", "light", "dark"}) {
+    app.setTheme(theme);
+
+    const int registrations = engine.registrations();
+    const auto work = app.rerenderAll();
+
+    EXPECT_EQ(app.lastReactCommit().stale, 0) << theme;
+    EXPECT_EQ(app.lastReactCommit().visible, 42);
+    EXPECT_EQ(work.commits, 1) << "the re-render caused a commit of the engine's own";
+    EXPECT_EQ(engine.registrations(), registrations);
+#if SHADEWIND_DEV_TOOLS
+    EXPECT_EQ(work.cloned, 0) << theme << ": views cloned although React's props hold the theme";
+    EXPECT_EQ(work.built, 0) << theme << ": props built although React's props hold the theme";
+#endif
+  }
+}
+
+TEST_F(Current, DeferredSwitchCarriedByAFullRerenderClonesNothing) {
+  App app(engine, kThemes, "light");
+
+  app.mount({screen(app, styles, 20)});
+  app.setThemeDeferred("dark");
+
+  const auto work = app.rerenderAll();
+
+  EXPECT_EQ(app.lastReactCommit().stale, 0);
+  EXPECT_EQ(work.commits, 1);
+  EXPECT_FALSE(sw::commitUnlessThemed(engine.engine().hook(), app.react().tree(), true));
+  NEEDS_DEV_TOOLS();
+  EXPECT_EQ(work.cloned, 0);
+}
+
+TEST_F(Current, SwitchAfterARerenderFindsPrewarmedProps) {
+  App app(engine, kThemes, "light");
+
+  app.mount({screen(app, styles, 20)});
+  engine.runPrewarmIfAsked();
+  app.setTheme("dark");
+  app.rerenderAll();
+  EXPECT_TRUE(engine.runPrewarmIfAsked()) << "nothing asked for the props of the other themes";
+
+  // more renders under the same theme (an animation, a ticking value) must not start a background run each
+  app.rerenderAll();
+  app.rerenderAll();
+  EXPECT_FALSE(engine.runPrewarmIfAsked()) << "a re-render under the same theme started a prewarm";
+
+  app.setTheme("light");
+  app.rerenderAll();
+  EXPECT_TRUE(engine.runPrewarmIfAsked());
+  app.setTheme("dark");
+  EXPECT_EQ(app.lastThemeCommit().stale, 0);
+  NEEDS_DEV_TOOLS();
+  EXPECT_EQ(engine.stats().applied, 42);
+  EXPECT_EQ(engine.stats().reused, 42) << "the switch built props in the commit";
+}
+
+TEST_F(Current, RerenderWithTheOldThemeIsPaintedOver) {
+  // the theme changes while React renders: its commit brings the old theme's values, which are not the current ones
+  App app(engine, kThemes, "light");
+  auto* main = screen(app, styles, 5);
+
+  app.mount({main});
+  engine.setTheme("dark");
+  app.rerenderAll(); // the model still renders light
+  app.assumeTheme("dark");
+  EXPECT_EQ(app.check().stale, 0);
+
+  // the same after a commit of the engine's, and rapid switches with a render in between
+  app.assumeTheme("light");
+  app.rerenderAll();
+  app.assumeTheme("dark");
+  EXPECT_EQ(app.check().stale, 0);
+
+  for (const auto* theme : {"light", "dark", "light"}) {
+    app.setThemeDeferred(theme);
+  }
+
+  app.rerenderAll();
+  EXPECT_EQ(app.lastReactCommit().stale, 0);
+  app.setThemeAsync("dark");
+  app.rerenderAll();
+  EXPECT_EQ(app.lastReactCommit().stale, 0);
+  app.setTheme("light");
+  EXPECT_EQ(app.lastThemeCommit().stale, 0);
+}
+
+TEST_F(Current, RerenderThatDoesNotSendTheColourStillReachesTheView) {
+  // Android sends a view the props of its last update only. React rendered light, the engine put dark on screen off the JS thread
+  // (React's nodes stay light), and the theme goes back to light in a React commit that changes the padding alone: the typed props
+  // are light, but nothing in what React sent says so.
+  App app(engine, kThemes, "light");
+  auto* main = screen(app, styles, 3);
+
+  app.mount({main});
+  app.setThemeAsync("dark");
+  EXPECT_EQ(app.check().stale, 0);
+  app.setThemeDeferred("light");
+  app.react().rerender(*main->children[1], folly::dynamic::object("padding", 9));
+  EXPECT_EQ(app.check().stale, 0);
+}
+
+TEST_F(Current, TextWithTheRightPropsAndAnotherThemesStateIsRedrawn) {
+  // A Text draws its state. React's node is light and clean, the engine painted dark off the JS thread, and the theme goes back before
+  // the engine has built light props: React's next commit carries the node on with its light props and the dark state.
+  App app(engine, kThemes, "light");
+  auto* label = app.text(styles.label, "label");
+  auto* leaf = app.plainView({}, folly::dynamic::object("height", 1));
+
+  app.mountCommit({app.plainView({label}), leaf});
+  engine.attachRef(label->node(), styles.label, "light", false); // registered with no render theme, as after a className change
+  app.setThemeAsync("dark");
+  EXPECT_EQ(app.check().stale, 0);
+  app.setThemeDeferred("light");
+  app.react().rerender(*leaf, folly::dynamic::object("height", 2));
+  EXPECT_EQ(app.check().visible, 1);
+  EXPECT_EQ(app.check().stale, 0) << "the text still draws dark";
+}
+
+TEST_F(Current, StyleChangeToAColourReactSentBeforeIsPainted) {
+  // light: white -> dark: near black, painted by the engine. The new className is white in dark: equal to what React last sent, so
+  // React sends no colour and the node still holds the engine's near black.
+  App app(engine, kThemes, "light");
+  const auto other = makeStyle(9, "backgroundColor", {{"light", 0xFFEEEEEE}, {"dark", 0xFFFFFFFF}});
+  auto* main = screen(app, styles, 3);
+
+  app.mount({main});
+  app.setTheme("dark");
+  app.restyle(*main->children[1], other, folly::dynamic::object("padding", 9));
+  EXPECT_EQ(app.check().stale, 0);
+  app.setTheme("light");
+  EXPECT_EQ(app.lastThemeCommit().stale, 0);
+  app.rerenderAll();
+  EXPECT_EQ(app.lastReactCommit().stale, 0);
+}
+
+TEST_F(Current, FrozenScreenRerenderedAfterASwitchReveals) {
+  App app(engine, kThemes, "light");
+  auto* home = screen(app, styles, 10);
+  auto* settings = screen(app, styles, 3);
+
+  app.mount({home, settings});
+  app.hide(*home);
+  app.setTheme("dark");
+  app.rerenderAll();                                                                        // the visible screen
+  app.rerender(*home->children[1]);                                                         // a hidden card (Activity renders hidden trees)
+  app.rerender(*home->children[1]->children[0]);                                            // and its text
+  app.reveal(*home);
+  EXPECT_EQ(app.lastReactCommit().stale, 0) << "the reveal commit itself shows the old theme";
+  EXPECT_EQ(app.check().visible, 22 + 8);
+  app.rerenderAll();
+  EXPECT_EQ(app.lastReactCommit().stale, 0);
+  app.setTheme("light");
+  EXPECT_EQ(app.lastThemeCommit().stale, 0);
+}
+
+TEST_F(Current, PressedAcrossASwitchThenReleased) {
+  App app(engine, kThemes, "light");
+  auto* main = screen(app, styles, 3);
+  auto* card = main->children[1];
+
+  app.mount({main});
+  app.press(*card, folly::dynamic::object("backgroundColor", argb(0xFF0000FF)));
+  app.setTheme("dark");
+  app.rerenderAll(); // the pressed card is React's
+  EXPECT_EQ(app.lastReactCommit().stale, 0);
+  app.release(*card);
+  EXPECT_EQ(app.check().stale, 0);
+  EXPECT_EQ(app.check().visible, 8);
+  app.setTheme("light");
+  EXPECT_EQ(app.lastThemeCommit().stale, 0);
+}
+
+TEST_F(Current, FixedColourInsideARerenderedTextStays) {
+  // the nested Text has a colour of its own, the same as the outer one gets in dark
+  App app(engine, kThemes, "light");
+  const uint32_t fixed = 0xFFF2F2F7;
+  auto* outer = app.nestedText(styles.label, "outer", folly::dynamic::object("color", argb(fixed)), "inner");
+
+  app.mount({app.plainView({outer})});
+  app.setThemeDeferred("dark");
+  app.rerenderAll();
+
+  const auto& paragraph = *app.react().committed()->getChildren()[0]->getChildren()[0];
+  const auto dark = colourOf(app, 0xFFF2F2F7);
+
+  EXPECT_EQ(drawnColours(paragraph), (std::vector<SharedColor>{dark, colourOf(app, fixed)}));
+
+  // and with a colour of the theme React leaves: only the outer text changes
+  app.setThemeDeferred("light");
+  app.rerenderAll();
+  EXPECT_EQ(
+      drawnColours(*app.react().committed()->getChildren()[0]->getChildren()[0]),
+      (std::vector<SharedColor>{colourOf(app, 0xFF111111), colourOf(app, fixed)}));
+}
+
 TEST_F(Current, SetThemeDoesNotWaitForABackgroundWalk) {
   // iOS hookAsync: the switch's commit walks on a background thread while holding the hook's lock. A setTheme meanwhile (a rapid
   // toggle) must publish its theme and return, not wait for that walk; the commit after it applies the new theme.

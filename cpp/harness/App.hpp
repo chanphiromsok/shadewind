@@ -124,6 +124,19 @@ public:
     return instance;
   }
 
+  // a themed Text with a nested Text of its own fixed style inside
+  Instance* nestedText(const Style& style, const std::string& content, folly::dynamic nestedProps, const std::string& nested) {
+    folly::dynamic props = folly::dynamic::object("fontSize", 14);
+
+    props.update(valuesFor(style));
+
+    auto* instance = react_.text(std::move(props), content, std::move(nestedProps), nested);
+
+    bindings_[instance] = Binding{.style = &style};
+
+    return instance;
+  }
+
   void mount(std::vector<Instance*> children) {
     mountCommit(std::move(children));
     attachRefs();
@@ -160,6 +173,64 @@ public:
 
     react_.rerender(instance, props);
     lastReactCommit_ = checked();
+    afterCommit();
+  }
+
+  // What the hook did for a React re-render: its commits, views cloned and props objects built (zeros without SHADEWIND_DEV_TOOLS)
+  struct Work {
+    int commits = 0;
+    int cloned = 0;
+    int built = 0;
+  };
+
+  // A parent re-renders after a switch: React gives every visible bound view the current theme's values in one commit. The refs stay
+  // (the adapter keeps a holder whose styles are the same). `reattach`: the adapter before that, which took the styles for new
+  // ones under another theme, so each ref unregistered its view before the commit and registered it again after it.
+  Work rerenderAll(bool reattach = false) {
+    std::vector<std::pair<Instance*, folly::dynamic>> updates;
+
+    collectBound(react_.root(), updates);
+
+    if (reattach) {
+      for (const auto& [instance, _] : updates) {
+        engine_.unbind(*instance->node());
+      }
+    }
+
+    Work work;
+    auto revision = react_.tree().getCurrentRevision().number;
+    const auto count = [&] {
+      if (const auto now = react_.tree().getCurrentRevision().number; now != revision) {
+        revision = now;
+        ++work.commits;
+        work.cloned += engine_.stats().applied;
+        work.built += engine_.stats().missNotOurs;
+      }
+    };
+
+    react_.rerender(updates);
+    count();
+    lastReactCommit_ = checked();
+
+    if (reattach) {
+      for (const auto& [instance, _] : updates) {
+        engine_.attachRef(instance->node(), *bindings_.at(instance).style, theme_, false);
+      }
+    }
+
+    afterCommit();
+    count();
+
+    return work;
+  }
+
+  // A bound view's className changes: the old binding goes when React detaches the old ref (before the commit), React sends only
+  // `sent` (what differs from what it sent before), the new styles are bound after the commit.
+  void restyle(Instance& instance, const Style& style, const folly::dynamic& sent) {
+    engine_.unbind(*instance.node());
+    react_.rerender(instance, sent);
+    bindings_.at(&instance).style = &style;
+    engine_.attachRef(instance.node(), style, theme_, false);
     afterCommit();
   }
 
@@ -277,6 +348,20 @@ private:
 
   void afterCommit() {
     engine_.flush(react_);
+  }
+
+  void collectBound(Instance& instance, std::vector<std::pair<Instance*, folly::dynamic>>& out) const {
+    if (instance.hidden) {
+      return;
+    }
+
+    if (const auto it = bindings_.find(&instance); it != bindings_.end() && it->second.bound) {
+      out.emplace_back(&instance, valuesFor(*it->second.style));
+    }
+
+    for (auto* child : instance.children) {
+      collectBound(*child, out);
+    }
   }
 
   void attachAll(Instance& instance) {

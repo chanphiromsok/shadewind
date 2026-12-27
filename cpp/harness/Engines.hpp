@@ -16,6 +16,7 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace harness {
 
@@ -216,6 +217,7 @@ public:
   void attach(std::shared_ptr<const ContextContainer> context) override {
     context_ = context;
     engine_.hook().setContextContainer(std::move(context));
+    engine_.hook().setPrewarmRequest([this] { prewarmAsked_ = true; }); // HybridShadewind::schedulePrewarm
   }
 
   void configure(const std::vector<std::string>& themes) override {
@@ -248,6 +250,7 @@ public:
     drain();
     registered_.erase(&node.getFamily());
     engine_.unregisterView(node);
+    ++unregistrations_;
   }
 
   void setTheme(const std::string& name) override {
@@ -283,6 +286,25 @@ public:
 
   size_t registeredCount() override {
     return registered_.size();
+  }
+
+  // The background prewarm, if something asked for it since the last call (a registration, or the hook). False: nothing did.
+  bool runPrewarmIfAsked() {
+    if (!std::exchange(prewarmAsked_, false)) {
+      return false;
+    }
+
+    prewarm();
+    return true;
+  }
+
+  // Views sent to registerMany / unregister so far.
+  int registrations() const {
+    return registrations_;
+  }
+
+  int unregistrations() const {
+    return unregistrations_;
   }
 
   sw::ThemeEngine& engine() {
@@ -325,9 +347,11 @@ private:
            renderedWithCurrent});
     }
 
+    registrations_ += static_cast<int>(batch.size());
     engine_.hook().addMany(batch);
     batch.clear();
     queue_.clear();
+    prewarmAsked_ = true; // registerMany schedules it
   }
 
   sw::ThemeEngine engine_;
@@ -336,6 +360,9 @@ private:
   std::vector<sw::ThemeHook::Registration> batch_;
   std::unordered_map<const ShadowNodeFamily*, std::pair<std::weak_ptr<const ShadowNodeFamily>, int64_t>> registered_;
   size_t pruneAt_ = 1024;
+  bool prewarmAsked_ = false;
+  int registrations_ = 0;
+  int unregistrations_ = 0;
 };
 
 } // namespace harness
