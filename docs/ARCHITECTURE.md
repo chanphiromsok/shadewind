@@ -66,9 +66,8 @@ Nothing in `node_modules` is patched.
 `ShadewindEngine` is the only thing that talks to the native object (`NitroModules.createHybridObject('Shadewind')`, created on first
 use because component modules can be evaluated before the native runtime exists).
 
-- `register(ref, themedStyles, renderTheme?, force?)` queues a view; the queue is flushed in one microtask as a single native
-  `registerMany`. `unregister(ref)` drops a binding. A view already registered with the same styles object is not registered again
-  unless `force` is set (a view React re-rendered under another theme, whose props the engine must read again).
+- `register(ref, themedStyles, renderTheme?)` queues a view; the queue is flushed in one microtask as a single native
+  `registerMany`. `unregister(ref)` drops a binding. A view already registered with the same styles object is not registered again.
 - `setTheme(name, strategy, transition)` flushes pending registrations, then calls native.
 - Strategies (`ThemeStrategy`): `hookAsync` (default: the commit runs on a background thread; on Android a single worker), `hook`
   (synchronous on the JS thread), `hookDeferred` (no commit of its own, the next commit carries the theme).
@@ -121,9 +120,10 @@ mounted with; the registration is what makes later switches free.
 the strategy) rewrites every registered node in the tree with the `dark` props, and Fabric mounts it in the same commit. No component
 renders. Because the hook applies the theme on every later commit too, React cannot revert it.
 
-**A React commit after a switch.** React re-renders a view with props of the theme it rendered under. The hook applies the current
-theme again on that commit. A view React re-rendered under another theme calls its ref again and is registered anew (`force`), so the
-engine rebuilds its per-theme props from React's.
+**A React commit after a switch.** React re-renders a view with props of the theme it rendered under. On that commit the hook
+leaves a view alone whose new props already hold the current theme's values, and applies the theme to the others. The view stays
+registered: the hook takes React's new props as the ones to build the other themes' props from, and asks for a background `prewarm`
+once per switch, so the next switch finds them built.
 
 **Unmount, hide, freeze.** An unmount takes the entry with it (entries hold weak references). A hidden or frozen screen keeps its
 bindings; the hook themes it in the commit that shows it.

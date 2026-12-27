@@ -68,7 +68,7 @@ private:
       const jsi::Value& renderTheme,
       const std::string& currentTheme,
       ThemeEngine::StyleMemo& memo);
-  void schedulePrewarm();
+  static void schedulePrewarm(State& state) noexcept;
 
   State& _state = sharedState();
   ThemeEngine& _engine = _state.engine;

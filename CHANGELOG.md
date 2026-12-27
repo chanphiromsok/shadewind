@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A parent that re-renders after a theme switch no longer makes the engine do the switch again. Every bound view under it used to be unregistered and registered anew, cloned with
+  rebuilt props, and the whole tree committed a second time. Now the views stay registered, a view whose new React props already hold the theme is left as React made it, and the
+  commit hook itself starts the background build of the other themes' props. `ShadewindEngine.register` (`shadewind/internal`) loses its `force` argument, which only served this case.
 - Fix: a view the engine had painted kept the engine's colour when a render left it unbound with a colour equal to the one React had sent before (a tab bar that rendered under dark, was painted light, then took a class that is the same in both themes stayed light). The render that unbinds a view now sends its colours again, as 8-digit hex.
 
 ## 0.3.4

@@ -21,6 +21,7 @@ SHADEWIND_REACT_HEADERS_END
 #include <atomic>
 #include <cstring>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include "ShadewindNative.hpp"
@@ -229,7 +230,14 @@ void HybridShadewind::loadHybridMethods() {
 }
 
 HybridShadewind::State& HybridShadewind::sharedState() {
-  static State* state = new State(); // never destroyed on purpose: UIManager keeps a pointer to the hook
+  // never destroyed on purpose: UIManager keeps a pointer to the hook
+  static State* state = [] {
+    auto* made = new State();
+
+    made->engine.hook().setPrewarmRequest([made] { schedulePrewarm(*made); });
+
+    return made;
+  }();
 
   return *state;
 }
@@ -252,14 +260,14 @@ UIManager* HybridShadewind::attachedUIManager(jsi::Runtime& rt) {
   return &ui;
 }
 
-// Builds the props of every theme for newly registered views off the JS thread (see ThemeHook::prewarm). One pending run covers
-// every registration made before it starts.
-void HybridShadewind::schedulePrewarm() {
-  if (_state.prewarmScheduled.exchange(true)) {
+// Builds the props of every theme for newly registered views, and for views React gave new props, off the JS thread (see
+// ThemeHook::prewarm). One pending run covers everything queued before it starts. Any thread: the hook asks from a commit.
+void HybridShadewind::schedulePrewarm(State& state) noexcept {
+  if (state.prewarmScheduled.exchange(true)) {
     return;
   }
 
-  auto run = [hook = _engine.hookShared(), &scheduled = _state.prewarmScheduled]() {
+  auto run = [hook = state.engine.hookShared(), &scheduled = state.prewarmScheduled]() {
     scheduled = false; // before reading the queue: a registration from now on schedules the next run
     hook->prewarm();
   };
@@ -267,7 +275,11 @@ void HybridShadewind::schedulePrewarm() {
 #if defined(__APPLE__)
   runInBackground(std::move(run), QOS_CLASS_UTILITY);
 #else
-  std::thread(std::move(run)).detach();
+  try {
+    std::thread(std::move(run)).detach();
+  } catch (const std::system_error&) {
+    state.prewarmScheduled = false; // no thread to be had: the next switch builds the props itself
+  }
 #endif
 }
 
@@ -337,7 +349,7 @@ jsi::Value HybridShadewind::registerNode(jsi::Runtime& rt, const jsi::Value&, co
     batch.push_back(registrationOf(
         rt, *ui, args[0], args[1], count > 2 ? args[2] : undefined, count > 3 ? args[3] : undefined, _engine.theme(), memo));
     _engine.hook().addMany(batch);
-    schedulePrewarm();
+    schedulePrewarm(_state);
   }
 
   return jsi::Value::undefined();
@@ -379,7 +391,7 @@ jsi::Value HybridShadewind::registerMany(jsi::Runtime& rt, const jsi::Value&, co
   batch.clear(); // keeps the capacity, releases the nodes
 
   if (length > 0) {
-    schedulePrewarm();
+    schedulePrewarm(_state);
   }
 
   if (_engine.hook().hasStale()) {

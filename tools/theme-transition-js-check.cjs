@@ -113,12 +113,10 @@ refStubs['./uniwindAccess'] = am.exports;
 const rm = new Module('useShadewindStyle'); rm.paths = [];
 rm.require = (name) => { if (name in refStubs) return refStubs[name]; throw new Error('unexpected import ' + name); };
 rm._compile(refOut.replace(/require\(/g, 'module.require('), 'useShadewindStyle.js');
-const { useEngineRef, renderThemeOf, useShadewindStyle } = rm.exports;
+const { useEngineRef, useShadewindStyle } = rm.exports;
 const themedA = { light: { backgroundColor: 1 }, dark: { backgroundColor: 2 } };
 const themedB = { light: { color: 1 }, dark: { color: 2 } };
-const st = (themed, deps = [], rerender = () => {}) => ({ themed, deps, rerender }); // what useShadewindStyle hands to useEngineRef
-renderThemeOf.set(themedA, 'light');
-renderThemeOf.set(themedB, 'light');
+const st = (themed, deps = [], rerender = () => {}) => ({ themed, renderTheme: 'light', deps, rerender }); // what useShadewindStyle hands to useEngineRef
 
 ok('engine ref: a view gets a plain function, without pause / resume', () => { const ref = useEngineRef(st(themedA), undefined); assert.strictEqual(typeof ref, 'function'); assert.strictEqual(ref.pause, undefined); assert.strictEqual(ref.resume, undefined); });
 ok('engine ref: attach registers once with the render theme', () => { engineCalls.length = 0; const node = {}; useEngineRef(st(themedA), undefined)(node); assert.deepStrictEqual(engineCalls, [['register', node, themedA, 'light']]); });

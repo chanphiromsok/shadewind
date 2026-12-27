@@ -405,7 +405,7 @@ const runtime = async () => {
   const unregistered = [];
   stub('shadewind/internal', {
     ShadewindEngine: {
-      register: (node, themed, renderTheme, force = false) => (registered.push({ node, themed, renderTheme, force }), true),
+      register: (node, themed, renderTheme) => (registered.push({ node, themed, renderTheme }), true),
       unregister: (node) => unregistered.push(node),
       label() {},
     },
@@ -566,7 +566,7 @@ const runtime = async () => {
     assert.notStrictEqual(registered[0].themed, registered[1].themed);
     assert.strictEqual(registered[1].renderTheme, 'light', 'a first attach: React rendered this theme');
 
-    // the same className re-rendered under another theme (its parent re-rendered during a switch): not dropped, registered again (forced)
+    // the same className re-rendered under another theme (its parent re-rendered during a switch): not dropped, the binding stays (register() returns at once for the same styles)
     newInstance();
     const fresh = {};
     registered.length = 0;
@@ -586,7 +586,7 @@ const runtime = async () => {
       dark(fresh);
       assert.strictEqual(registered.length, 2);
       assert.strictEqual(registered[1].renderTheme, undefined);
-      assert.strictEqual(registered[1].force, true, 'forced: React gave the view new props');
+      assert.strictEqual(registered[1].themed, registered[0].themed, 'the same styles object: no native call');
     } finally {
       UniwindStore.runtime.currentThemeName = 'light';
     }
@@ -612,10 +612,10 @@ const runtime = async () => {
     element.props.ref(node);
     element.props.ref(node); // a re-attach: no render theme
     assert.deepStrictEqual(
-      registered.map(({ node: n, themed, renderTheme, force }) => [n === node, themed, renderTheme, force]),
+      registered.map(({ node: n, themed, renderTheme }) => [n === node, themed, renderTheme]),
       [
-        [true, { light: { backgroundColor: '#00a8ff' }, dark: { backgroundColor: '#273c75' } }, 'light', false],
-        [true, { light: { backgroundColor: '#00a8ff' }, dark: { backgroundColor: '#273c75' } }, undefined, false],
+        [true, { light: { backgroundColor: '#00a8ff' }, dark: { backgroundColor: '#273c75' } }, 'light'],
+        [true, { light: { backgroundColor: '#00a8ff' }, dark: { backgroundColor: '#273c75' } }, undefined],
       ]
     );
   });
@@ -649,16 +649,15 @@ const runtime = async () => {
       registered.length = 0;
       element.props.ref({});
       assert.strictEqual(registered[0].renderTheme, 'dark');
-      assert.strictEqual(registered[0].force, false);
     } finally {
       UniwindStore.runtime.currentThemeName = 'light';
     }
   });
 
   // The theme screen's regression: its parent re-renders every view between switches. A view React re-rendered under another theme
-  // (new props) must be registered again, so the engine prewarms its per-theme props from React's new ones; a view attached again
-  // under the same theme (a reveal) must not.
-  check('runtime: a view re-rendered under another theme is registered again (forced, no render theme); a re-attach is not', () => {
+  // (new props) keeps its styles object, so register() makes no native call for it (the commit hook asks for the prewarm); it
+  // claims no render theme, like a view attached again under the same theme (a reveal).
+  check('runtime: a view re-rendered under another theme keeps its styles object and claims no render theme; nor does a re-attach', () => {
     const node = {};
     const renderIn = (theme) => {
       UniwindStore.runtime.currentThemeName = theme;
@@ -684,14 +683,10 @@ const runtime = async () => {
     light.props.ref(null);
     light.props.ref(node); // re-rendered after the switch back
     assert.deepStrictEqual(
-      registered.map(({ renderTheme, force }) => [renderTheme, force]),
-      [
-        ['light', false],
-        [undefined, true],
-        [undefined, false],
-        [undefined, true],
-      ]
+      registered.map(({ renderTheme }) => renderTheme),
+      ['light', undefined, undefined, undefined]
     );
+    registered.forEach(({ themed }) => assert.strictEqual(themed, registered[0].themed));
   });
 
   check('runtime: same in every theme -> host View, no ref', () => {
