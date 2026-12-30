@@ -39,7 +39,11 @@ import {
   textIsPlain,
 } from './native';
 import { Text } from './Text';
-import { resolveUncached, stylesByTheme } from './uniwindAccess';
+import {
+  readsDataAttributes,
+  resolveUncached,
+  stylesByTheme,
+} from './uniwindAccess';
 import { cachedPlan, decisions, nudgeUnbound, same } from './useShadewindStyle';
 import { View } from './View';
 
@@ -152,7 +156,7 @@ const resolve = (className: string, kind: Kind): Resolved | null => {
   // subscription, most of its cost) would only duplicate it for the life of the app.
   const current = resolveUncached(className, NO_PROPS, state, ROOT_CONTEXT);
 
-  if (current.hasDataAttributes) {
+  if (readsDataAttributes(className, current)) {
     return decide(slow, 'data attributes');
   }
 

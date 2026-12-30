@@ -16,6 +16,9 @@ const app = path.resolve(process.argv.slice(2).find((arg) => !arg.startsWith('--
 const ts = require(path.join(repo, 'node_modules', 'typescript'));
 
 const CLASSES = ['p-4', 'bg-card', 'text-primary bg-background', 'dark:bg-card p-2', 'active:bg-brand bg-card', 'md:p-4 p-1', 'flex-row items-center'];
+// styles that follow a data-* prop: the same className resolves differently per value
+const DATA_CLASSES = ['data-[state=open]:bg-brand bg-card', 'data-[selected=true]:p-2 p-4'];
+const DATA_PROPS = [{}, { 'data-state': 'open' }, { 'data-state': 'closed' }, { 'data-selected': 'true' }, { 'data-state': 'open' }, {}];
 const STATES = [undefined, { isPressed: true, isDisabled: false }, { isPressed: false, isDisabled: true }];
 const ROOT = { scopedTheme: null, rtl: null, variables: null };
 
@@ -115,7 +118,7 @@ const compileSource = (name, out) => {
   });
 
   // ---- the CSS module (metro-babel-transformer.cjs, nativeResolver prebuilt table)
-  const cssModule = await compileStylesheet(app, CLASSES);
+  const cssModule = await compileStylesheet(app, [...CLASSES, ...DATA_CLASSES]);
 
   check('[#3] css module: starts with `const { Uniwind } = require(\'uniwind\');Uniwind.__reinit(rt => ` (metro-babel-transformer.cjs CSS_MODULE)', () => {
     assert.ok(/^const \{ Uniwind \} = require\('uniwind'\);Uniwind\.__reinit\(rt => /.test(cssModule), cssModule.slice(0, 120));
@@ -299,6 +302,31 @@ const compileSource = (name, out) => {
             );
           }
         }
+      }
+    });
+
+    check('[#5,#7] styleCache: a data-* className follows the props, as Uniwind resolves it', () => {
+      store.runtime.currentThemeName = 'light';
+
+      for (const className of DATA_CLASSES) {
+        for (const [index, props] of DATA_PROPS.entries()) {
+          const expected = store.resolveStyles(className, props, undefined, ROOT).styles;
+
+          assert.strictEqual(
+            JSON.stringify(store.getStyles(className, props, undefined, ROOT).styles),
+            JSON.stringify(expected),
+            `${className} with ${JSON.stringify(props)} (step ${index})`
+          );
+        }
+      }
+
+      // the classes must really differ by prop, or the check above proves nothing
+      for (const [className, props] of DATA_CLASSES.map((entry, index) => [entry, DATA_PROPS[index === 0 ? 1 : 3]])) {
+        assert.notStrictEqual(
+          JSON.stringify(store.getStyles(className, props, undefined, ROOT).styles),
+          JSON.stringify(store.getStyles(className, {}, undefined, ROOT).styles),
+          `${className} does not depend on ${JSON.stringify(props)}`
+        );
       }
     });
 

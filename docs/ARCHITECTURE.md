@@ -75,7 +75,7 @@ use because component modules can be evaluated before the native runtime exists)
 ### Uniwind adapter (`src/uniwind/`)
 
 - `install.ts` is the only file that reads Uniwind's runtime (`UniwindStore`, `UniwindListener`), lazily and inside `try/catch`. It
-  checks the Uniwind minor version (tested: 1.12 and 1.13). When Uniwind is missing or unsupported the adapter reports inactive and every
+  checks the Uniwind minor version (tested: 1.12, 1.13 and 1.14). When Uniwind is missing or unsupported the adapter reports inactive and every
   component behaves as plain Uniwind.
 - `useShadewindStyle.ts` is Uniwind's `useStyle` plus a **plan** per className: resolve the style in every theme; if the themes differ
   only in `backgroundColor`, `borderColor` and `color`, hand the view to the engine (it is registered, and the adapter does not

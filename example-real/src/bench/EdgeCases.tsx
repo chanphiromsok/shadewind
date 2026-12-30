@@ -262,6 +262,34 @@ export function EdgeCases() {
         <Cell>
           <View className="size-16 rounded-full bg-orange-300" />
         </Cell>
+
+        {/* styles that follow a data-* prop: one className on two views with different values, and both values toggle with `on` */}
+        <Cell>
+          <View {...{ 'data-state': on ? 'open' : 'closed' }} className="size-16 bg-card data-[state=open]:bg-brand" />
+        </Cell>
+        <Cell>
+          <View {...{ 'data-state': on ? 'closed' : 'open' }} className="size-16 bg-card data-[state=open]:bg-brand" />
+        </Cell>
+        <Cell>
+          <View {...{ 'data-selected': on ? 'true' : 'false' }} className="size-16 bg-brand data-[selected=true]:size-8" />
+        </Cell>
+        <Cell>
+          <Text {...{ 'data-state': on ? 'open' : 'closed' }} className="text-xl text-primary data-[state=open]:text-brand">
+            D
+          </Text>
+          <Text className="text-xl text-[platform-color(systemPink,#ff0000)]">C</Text>
+        </Cell>
+
+        {/* Uniwind 1.14's platform-color(): a color object, left to React */}
+        <Cell>
+          <View className="size-16 bg-[platform-color(systemTeal,#ff0000)]" />
+        </Cell>
+        <Cell>
+          <View className="size-16 light:bg-[platform-color(systemTeal,#ff0000)] dark:bg-card" />
+        </Cell>
+        <Cell>
+          <View className="size-16 bg-card dark:bg-[platform-color(systemIndigo,#ff0000)]" />
+        </Cell>
       </View>
       <Inspect />
     </View>
@@ -279,5 +307,6 @@ const s = StyleSheet.create({
   fillInner: { flex: 1 },
   row: { flexDirection: 'row' },
   tiny: { fontSize: 9, color: '#f0f' },
-  inspect: { fontSize: 9, color: '#888', marginTop: 8 },
+  // beside the header squares, above the grid: below it the line would be off screen
+  inspect: { position: 'absolute', top: 64, left: 132, right: 8, height: 22, fontSize: 8, color: '#888' },
 });

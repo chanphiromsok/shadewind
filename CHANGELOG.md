@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Uniwind 1.14 is supported (tested on 1.14.1; peer range `>=1.12.0 <1.15.0`), with the same limits as 1.13. 1.14 caches styles that depend on `data-*` props and no longer marks them on the result: the bounded style cache now keys them by the values as Uniwind does, and those views stay with React. A `platform-color()` that differs between themes stays with React too.
 - A parent that re-renders after a theme switch no longer makes the engine do the switch again. Every bound view under it used to be unregistered and registered anew, cloned with
   rebuilt props, and the whole tree committed a second time. Now the views stay registered, a view whose new React props already hold the theme is left as React made it, and the
   commit hook itself starts the background build of the other themes' props. `ShadewindEngine.register` (`shadewind/internal`) loses its `force` argument, which only served this case.

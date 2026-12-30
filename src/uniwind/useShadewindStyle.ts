@@ -2,7 +2,11 @@ import { type Ref, useLayoutEffect, useReducer, useRef } from 'react';
 import { processColor, StyleSheet } from 'react-native';
 import type { ThemedStyles } from '../internal';
 import { getInternals, installUniwind, type Resolved } from './install';
-import { resolveUncached, stylesByTheme } from './uniwindAccess';
+import {
+  readsDataAttributes,
+  resolveUncached,
+  stylesByTheme,
+} from './uniwindAccess';
 
 // Metro's inline requires turn every use of an imported binding into a module lookup at the call site (`_$$_REQUIRE(...)`), once
 // per render of every view. The per-view functions below read them from this object instead, filled once at module load.
@@ -127,7 +131,7 @@ const plan = (
     return decide(null, 'not theme dependent');
   }
 
-  if (current.hasDataAttributes) {
+  if (readsDataAttributes(className, current)) {
     return decide(null, 'data attributes');
   }
 
@@ -173,6 +177,20 @@ const plan = (
 
   if (unsupported.length > 0) {
     return decide(null, `unsupported: ${unsupported.join(',')}`);
+  }
+
+  // Uniwind 1.14's platform-color(): an object, not a colour string. It carries the appearance it was resolved in and React Native
+  // reads it when React sends it, so a copy made ahead for another theme would be wrong: React keeps these.
+  const platformColor = themes.some((theme) =>
+    differing.some((key) => {
+      const value = perTheme[theme]![key];
+
+      return typeof value === 'object' && value !== null;
+    })
+  );
+
+  if (platformColor) {
+    return decide(null, 'unsupported: platform color');
   }
 
   // `light:bg-x` defines the background in one theme only; in the others it is simply not painted. An unset background is
@@ -227,6 +245,8 @@ export const cachedPlan = (
   if (
     !className ||
     context.scopedTheme !== null ||
+    // 1.12 and 1.13 mark the result; 1.14 does not, and there the plan cached per result already says 'data attributes' (the store
+    // caches one result per value). No lookup here: this runs on every render of every styled view.
     current.hasDataAttributes ||
     debugOn()
   ) {

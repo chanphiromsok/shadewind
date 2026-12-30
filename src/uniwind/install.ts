@@ -10,8 +10,8 @@ import { installBoundedStyleCache } from './styleCache';
 // evaluated while React Native is still setting up (Uniwind's component barrel), and a missing or unsupported Uniwind must
 // leave plain Uniwind behaviour, never an exception.
 
-/** Uniwind minor versions the adapter was verified against (1.13: the engine and precompileClassNames; the native class resolver needs the 1.12 style format, styleTable.ts). */
-const TESTED = ['1.12', '1.13'];
+/** Uniwind minor versions the adapter was verified against (1.13 and 1.14: the engine and precompileClassNames; the native class resolver needs the 1.12 style format, styleTable.ts). */
+const TESTED = ['1.12', '1.13', '1.14'];
 
 /** What UniwindStore.getStyles returns. */
 export type Resolved = {
@@ -28,6 +28,8 @@ export type Internals = {
   UniwindStore: {
     vars: Record<string, unknown>;
     runtime: { currentThemeName: string };
+    /** Uniwind 1.14: the data-* props each className reads */
+    dataAttributeNames?: Map<string, string[]>;
     /** one Map per theme (Uniwind's style cache) */
     cache?: Record<string, unknown>;
     resolveStyles?: (
