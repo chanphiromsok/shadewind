@@ -1,5 +1,18 @@
 # Theme-change benchmark: this engine vs Uniwind
 
+## Android: where the JS thread goes in a theme switch, sampled on a device (2026-12-30)
+
+Pixel 8, the theme scenario (2003 views), Release with `-m speed`, Perfetto callstack sampling at 1 kHz, five traces per arm, the last
+nine switches of each.
+
+- **The React work in this scenario is the example's own.** `App` holds the run counter, so every run re-renders all 2003 views. With the
+  list in a `React.memo` component, React's commit after a switch went from 16.7 ms to 2.1 ms: the adapter does not re-render views.
+- **The engine's commit is what is left, about 16 ms** (14.0-19.6): React Native's diff 6.2, its `ShadowNode::clone` 5.0, the engine's
+  walk 2.2 and text recolour 1.8, mounted flags 0.9. It runs no Yoga layout.
+- **`hookAsync` was slower here** (memoized list): JS-thread CPU per switch 42.9 ms (30.0-44.0) against 29.1 ms (22.6-38.6) with
+  `hookDeferred`. The counter's commit follows each switch and themes every view again on the JS thread (40.4 ms). A switch that no React
+  commit follows was not measured.
+
 ## Reference apps with and without `precompileClassNames` (2026-10-20)
 
 The render scenario run in the benchmark repository's own apps, so the baseline is theirs: `apps/stylesheet` and `apps/uniwind` of
@@ -471,6 +484,7 @@ traces per build of ten switches). Each item is a candidate for the costs above:
 | **`enableAccumulatedUpdatesInRawPropsAndroid`** (React Native flag: send Java the changed props of a view instead of all of them) | Not kept. The main thread applies props faster (`UPDATE_PROPS` for 2001 views 5.4 ms to about 3.3 ms per switch), but the JS thread pays more: the theme scenario went from 7.09 to 8.08 ms and the re-mount from 59.49 to 62.58 ms (React Native diffs every view's props map, and resends the full props of every inserted view). The text updates, the larger cost, did not change. |
 | **Skip the text layout rebuild** (1001 text updates, about 17 ms of the main thread per switch) | Not possible from the engine. The cost is React Native's `ReactTextViewManager.updateState` / `setText` / `resetDelegate`. React Native's prepared text layout (`enablePreparedTextLayout`) keeps the old colour inside the layout it mounts, and the engine's no-layout recolour copies that state, so it would show the old colour. Building a new prepared layout per text view (on the commit worker) is the one way left and is untried. |
 | **React Native view recycling** (`enableViewRecycling`, a `ReactNativeFeatureFlags.override` in `MainApplication.onCreate`, off by default) | Not kept: no gain on the re-mount. Baseline rebuilt in the same session; twelve warm launches each, two sweeps in alternating order: median 62.12 ms (60.30-65.07) without, 60.96 ms (60.38-62.29) with. The first sweep read 61.0 against 61.1; the 1 ms gap comes from the baseline's noisier second sweep. A Perfetto trace of the re-mount (traced, so inflated) put the main thread's `REMOVE` of the old 2002 views at about 19 ms, `UPDATE_STATE` of 1001 Paragraphs about 13 ms, `UPDATE_LAYOUT` about 10 ms and `Record View#draw()` about 40 ms per re-mount; none of it is engine code. |
+| **Keep each Text's state for the other theme** (2026-12-30, Pixel 8, sampled Perfetto, 1001 Texts) instead of copying its attributed string on every switch | Not kept. The recolour step went from 1.9 ms (1.7-2.8) to 1.1 ms (0.7-1.6) per switch, but the engine's whole commit only from 17.5 ms (16.2-19.0, 6 traces) to 16.4 ms (15.3-16.8, 5 traces), inside the spread. |
 
 Corrected control: an earlier run here used numeric colours in the wrong channel order (React Native reads `0xRRGGBBAA`) and so measured
 pink cells with invisible text; every number from that arm was discarded. The numbers above come from arms whose cell, card and text

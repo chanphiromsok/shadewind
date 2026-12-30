@@ -62,7 +62,8 @@ See [PRECOMPILE.md](PRECOMPILE.md) for the mechanism.
 
 - Up to 6 themes, and every theme must define every key a view registers.
 - No state variants (such as `active:`) and no scoped themes on the fast path; those views are not registered and re-render on a theme switch like plain Uniwind's.
-
+- A switch recolours a `<Text>` by colour: a nested `<Text>` with a fixed colour equal to the outer text's colour in the theme being left
+  is recoloured with it.
 
 ## How well it is tested
 

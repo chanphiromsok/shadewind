@@ -858,6 +858,41 @@ TEST_F(Current, MemoryStaysFlatAcrossMountSwitchUnmountCycles) {
       << "live heap grew by " << (heapAfter - heapBefore) << " bytes over 300 cycles of 102 themed views";
 }
 
+TEST_F(Current, RerendersUnderOneThemeDoNotPileUpPrewarmWork) {
+  // A view whose props React changes every frame (an animated size) is queued for prewarm by each of those commits, and nothing
+  // drains the queue until the next switch or registration: it must hold a view once, however often the view re-rendered
+  App app(engine, kThemes, "light");
+
+  app.mount({screen(app, styles, 50)});
+  app.setTheme("dark");
+  app.rerenderAll();
+  engine.runPrewarmIfAsked();
+
+  for (int i = 0; i < 100; i++) {
+    app.rerenderAll(); // warm-up: the queue and the app's own containers reach their size
+  }
+
+  app.collectGarbage();
+  const size_t heapBefore = liveHeapBytes();
+
+  for (int i = 0; i < 1000; i++) {
+    app.rerenderAll();
+  }
+
+  app.collectGarbage();
+  const size_t heapAfter = liveHeapBytes();
+
+  EXPECT_LT(heapAfter, heapBefore + 64 * 1024)
+      << "live heap grew by " << (heapAfter - heapBefore) << " bytes over 1000 re-renders of 102 themed views";
+
+  // and the switch that follows still finds its props built
+  engine.prewarm();
+  app.setTheme("light");
+  EXPECT_EQ(app.lastThemeCommit().stale, 0);
+  NEEDS_DEV_TOOLS();
+  EXPECT_EQ(engine.stats().reused, 102) << "the switch built props in the commit";
+}
+
 // ---- development diagnostics (shadewind/diagnostics)
 
 namespace {

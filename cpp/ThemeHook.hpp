@@ -513,7 +513,9 @@ public:
       _stale = true;
     }
 
+    // always: the entry is new or was just reset (at worst the family is in the queue twice until the next run)
     _prewarmQueue.push_back(family);
+    entry.queuedForPrewarm = true;
   }
 
   void remove(const ShadowNodeFamily* family) {
@@ -632,7 +634,13 @@ public:
         const auto family = weak.lock();
         const auto it = family ? _entries.find(family.get()) : _entries.end();
 
-        if (it == _entries.end() || !it->second.base || !it->second.componentName) {
+        if (it == _entries.end()) {
+          continue;
+        }
+
+        it->second.queuedForPrewarm = false; // taken: props React gives from now on queue it again
+
+        if (!it->second.base || !it->second.componentName) {
           continue;
         }
 
@@ -866,6 +874,7 @@ private:
     const char* componentName = nullptr;
     Tag tag = 0; // kept for diagnostics: an unmount is noticed once the family is gone
     SurfaceId surface = 0;
+    bool queuedForPrewarm = false; // in _prewarmQueue: a view React re-renders every frame is queued once, not per commit
     std::array<Props::Shared, kMaxThemes> produced; // props built per theme, reused while the node holds one of ours
   };
 
@@ -1132,7 +1141,11 @@ private:
       }
 
       entry->base = node.getProps();
-      _prewarmQueue.push_back(entry->family);
+
+      if (!entry->queuedForPrewarm) {
+        _prewarmQueue.push_back(entry->family);
+        entry->queuedForPrewarm = true;
+      }
 
       // once per view and switch: a view React re-renders every frame must not start a background run every frame
       walk.wantsPrewarm = walk.wantsPrewarm || entry->baseEpoch != walk.epoch;
