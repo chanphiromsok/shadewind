@@ -25,6 +25,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace harness {
@@ -172,6 +173,14 @@ public:
     return create("Paragraph", *paragraph_, std::move(props), {raw});
   }
 
+  // <Text style={props}>{text}<Text style={nestedProps}>{nested}</Text></Text>
+  Instance* text(folly::dynamic props, const std::string& content, folly::dynamic nestedProps, const std::string& nested) {
+    auto* raw = create("RawText", *rawText_, folly::dynamic::object("text", content), {});
+    auto* inner = create("Text", *text_, std::move(nestedProps), {create("RawText", *rawText_, folly::dynamic::object("text", nested), {})});
+
+    return create("Paragraph", *paragraph_, std::move(props), {raw, inner});
+  }
+
   // ---- commit phase
 
   // Mounts `children` under the root (replacing what was there) in one React commit.
@@ -188,6 +197,19 @@ public:
   void rerender(Instance& instance, const folly::dynamic& props) {
     setHandle(instance, cloneProps(*instance.node(), props));
     reparent(instance);
+    commitReact();
+  }
+
+  // A parent re-renders and React finds new props on many instances: all of them in one commit.
+  void rerender(const std::vector<std::pair<Instance*, folly::dynamic>>& updates) {
+    std::unordered_set<const Instance*> changed;
+
+    for (const auto& [instance, props] : updates) {
+      setHandle(*instance, cloneProps(*instance->node(), props));
+      changed.insert(instance);
+    }
+
+    reparentChanged(rootInstance_, changed);
     commitReact();
   }
 
@@ -345,6 +367,23 @@ private:
 
       setHandle(*parent, node.getComponentDescriptor().cloneShadowNode(node, {.children = childSet(*parent), .runtimeShadowNodeReference = false}));
     }
+  }
+
+  // The same for many changed instances: each ancestor is cloned once, after its children. True when `instance` or one under it changed.
+  bool reparentChanged(Instance& instance, const std::unordered_set<const Instance*>& changed) {
+    bool childChanged = false;
+
+    for (auto* child : instance.children) {
+      childChanged = reparentChanged(*child, changed) || childChanged;
+    }
+
+    if (childChanged && &instance != &rootInstance_) {
+      const auto& node = *instance.node();
+
+      setHandle(instance, node.getComponentDescriptor().cloneShadowNode(node, {.children = childSet(instance), .runtimeShadowNodeReference = false}));
+    }
+
+    return childChanged || changed.count(&instance) != 0;
   }
 
   SurfaceId surface_;

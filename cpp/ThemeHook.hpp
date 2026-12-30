@@ -12,6 +12,7 @@
 #include <string>
 #include <folly/container/F14Map.h>
 #include <folly/dynamic.h>
+#include <functional>
 SHADEWIND_REACT_HEADERS_BEGIN
 #include <react/renderer/components/root/RootShadowNode.h>
 #include <react/renderer/components/text/ParagraphProps.h>
@@ -362,6 +363,12 @@ public:
     _contextContainer = std::move(container);
   }
 
+  // `request` starts a prewarm in the background. Called by a commit, on its thread, without the hook's lock. Set once, before the
+  // hook sees a commit.
+  void setPrewarmRequest(std::function<void()> request) {
+    _requestPrewarm = std::move(request);
+  }
+
   // Interns the declared theme names in order, so slot ids are deterministic and a later typo cannot take a slot.
   // Returns false when more than kMaxThemes names are declared.
   bool declareThemes(const std::vector<std::string>& names) {
@@ -472,6 +479,7 @@ public:
     entry.family = family;
     entry.style = std::move(style);
     entry.base = std::move(base);
+    entry.baseEpoch = _epoch;
     entry.componentName = componentName;
     entry.tag = family->getTag();
     entry.surface = surface;
@@ -505,7 +513,9 @@ public:
       _stale = true;
     }
 
+    // always: the entry is new or was just reset (at worst the family is in the queue twice until the next run)
     _prewarmQueue.push_back(family);
+    entry.queuedForPrewarm = true;
   }
 
   void remove(const ShadowNodeFamily* family) {
@@ -624,7 +634,13 @@ public:
         const auto family = weak.lock();
         const auto it = family ? _entries.find(family.get()) : _entries.end();
 
-        if (it == _entries.end() || !it->second.base || !it->second.componentName) {
+        if (it == _entries.end()) {
+          continue;
+        }
+
+        it->second.queuedForPrewarm = false; // taken: props React gives from now on queue it again
+
+        if (!it->second.base || !it->second.componentName) {
           continue;
         }
 
@@ -836,6 +852,12 @@ public:
           .updates = std::move(walk.updates)});
     }
 
+    lock.unlock(); // the request starts work that takes the lock
+
+    if (walk.wantsPrewarm && _requestPrewarm) {
+      _requestPrewarm();
+    }
+
     return result;
   }
 
@@ -848,9 +870,11 @@ private:
     const Props* appliedProps = nullptr;
     std::shared_ptr<const ThemeStyle> style;
     Props::Shared base; // the props React last gave the view (what produced[] is built from)
+    uint64_t baseEpoch = 0; // the epoch React gave them in
     const char* componentName = nullptr;
     Tag tag = 0; // kept for diagnostics: an unmount is noticed once the family is gone
     SurfaceId surface = 0;
+    bool queuedForPrewarm = false; // in _prewarmQueue: a view React re-renders every frame is queued once, not per commit
     std::array<Props::Shared, kMaxThemes> produced; // props built per theme, reused while the node holds one of ours
   };
 
@@ -874,6 +898,7 @@ private:
     int hidden = 0;
     int missNotOurs = 0, missChildren = 0;
     int64_t propsNs = 0;
+    bool wantsPrewarm = false; // a view has its first new props from React since the theme changed
     bool recordUpdates = false; // diagnostics: record every view cloned
     std::vector<DiagnosticUpdate> updates;
   };
@@ -1098,13 +1123,7 @@ private:
     const bool needs = delta && (entry->appliedEpoch != walk.epoch || current != entry->appliedProps);
 
     if (!needs) {
-      if (!newChildren) {
-        return nullptr;
-      }
-
-      auto clone = node.clone({.children = newChildren});
-      keepYogaConfigured(node, *clone);
-      return clone;
+      return cloneWithChildren(node, newChildren);
     }
 
     // the node still holds a props object we made (or the props the cached ones derive from)
@@ -1114,9 +1133,38 @@ private:
       ours = entry->produced[id].get() == current;
     }
 
+    // React changed the props: they are the new source of truth. Everything built from the old ones is stale; the next React commit
+    // brings these same props again (React's handle), so they become `base` and what this walk makes of them is reused.
+    if (!ours) {
+      for (auto& slot : entry->produced) {
+        slot = nullptr;
+      }
+
+      entry->base = node.getProps();
+
+      if (!entry->queuedForPrewarm) {
+        _prewarmQueue.push_back(entry->family);
+        entry->queuedForPrewarm = true;
+      }
+
+      // once per view and switch: a view React re-renders every frame must not start a background run every frame
+      walk.wantsPrewarm = walk.wantsPrewarm || entry->baseEpoch != walk.epoch;
+      entry->baseEpoch = walk.epoch;
+    }
+
+    auto& target = entry->produced[walk.theme];
+
+    // React rendered the view with this theme's values (a parent re-rendered after the switch): its props are what we would build
+    if (!(ours && target) && holdsTheme(node, *delta)) {
+      target = node.getProps();
+      entry->appliedProps = current;
+      entry->appliedEpoch = walk.epoch;
+
+      return cloneWithChildren(node, newChildren);
+    }
+
     std::shared_ptr<ShadowNode> result;
     const Props* applied = nullptr;
-    auto& target = entry->produced[walk.theme];
     bool recolored = false;
     bool* textWithoutLayout = walk.recordUpdates ? &recolored : nullptr;
 
@@ -1143,18 +1191,6 @@ private:
 
       result = cloneThemed(node, props, newChildren, *delta, _recolor, textWithoutLayout);
       applied = props.get();
-
-      // React changed the props: they are the new source of truth. Everything built from the old ones is stale; the next
-      // React commit brings these same props again (React's handle), so they become `base` and the clone below is reused.
-      if (!ours) {
-        for (auto& slot : entry->produced) {
-          slot = nullptr;
-        }
-
-        entry->base = node.getProps();
-        _prewarmQueue.push_back(entry->family);
-      }
-
       target = std::move(props); // keeps `applied` alive
     }
 
@@ -1174,6 +1210,63 @@ private:
     entry->appliedEpoch = walk.epoch;
 
     return result;
+  }
+
+  // `node` with `children` in place of its own, or nullptr when there are none to replace.
+  static std::shared_ptr<ShadowNode> cloneWithChildren(const ShadowNode& node, const SharedChildren& children) {
+    if (!children) {
+      return nullptr;
+    }
+
+    auto clone = node.clone({.children = children});
+
+    keepYogaConfigured(node, *clone);
+
+    return clone;
+  }
+
+  // True when the view shows the theme's values as React made it, so cloning it would change nothing on screen. The props alone do
+  // not prove that:
+  // - Android sends Java `rawProps`, by default only what React's last update held. Typed fields that came from an older update say
+  //   nothing about what the Java view has, so every value of the theme must be in `rawProps` too.
+  // - A Text draws the colour in its state. Layout rebuilds the state from the props only for a dirty node, which is what a Text
+  //   React gave new props is.
+  static bool holdsTheme(const ShadowNode& node, const TypedDelta& delta) {
+    const bool isText = std::strcmp(node.getComponentName(), ParagraphComponentName) == 0;
+
+    if (!isText && std::strcmp(node.getComponentName(), ViewComponentName) != 0) {
+      return false;
+    }
+
+    // the names above are View and Paragraph, whose props derive from ViewProps (no RTTI across RN's libraries)
+    const auto& props = static_cast<const ViewProps&>(*node.getProps());
+
+    if ((delta.background && props.backgroundColor != *delta.background) || (delta.border && props.borderColors.all != *delta.border) ||
+        (delta.opacity && props.opacity != *delta.opacity)) {
+      return false;
+    }
+
+    if (isText && delta.text &&
+        (static_cast<const ParagraphProps&>(props).textAttributes.foregroundColor != *delta.text ||
+         !YogaAccess::node(static_cast<const YogaLayoutableShadowNode&>(node)).isDirty())) {
+      return false;
+    }
+
+#ifdef RN_SERIALIZABLE_STATE
+    if (!delta.raw.isObject() || !props.rawProps.isObject()) {
+      return false;
+    }
+
+    for (const auto& [key, value] : delta.raw.items()) {
+      const auto* sent = props.rawProps.get_ptr(key);
+
+      if (sent == nullptr || *sent != value) {
+        return false;
+      }
+    }
+#endif
+
+    return true;
   }
 
   // One prepared parser per props type, built the same way React Native's ConcreteComponentDescriptor does.
@@ -1307,6 +1400,7 @@ private:
   bool _stale = false;                  // such a registration happened since the last walk
   uint64_t _commits = 0;
   size_t _purgeAt = 1024;
+  std::function<void()> _requestPrewarm;
   HookStats _stats;
   RecolorCounters _recolor;
   std::shared_ptr<const ContextContainer> _contextContainer;

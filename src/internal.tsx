@@ -344,12 +344,11 @@ const registerNative = (
   ref: unknown,
   native: Record<string, Record<string, unknown>>,
   renderTheme: string | undefined,
-  label: string | undefined,
-  force = false
+  label: string | undefined
 ): boolean => {
   const key = typeof ref === 'object' && ref !== null ? ref : null;
 
-  if (!force && key !== null && registeredWith.get(key) === native) {
+  if (key !== null && registeredWith.get(key) === native) {
     return true;
   }
 
@@ -434,15 +433,9 @@ export const ShadewindEngine = {
   /**
    * Binds a mounted view (its ref) to per-theme styles. `renderTheme`: the theme its props were rendered with, known only on the
    * view's first attach. Registrations are sent to native after the commit, all at once. Returns false when the ref is not a
-   * Fabric host view. `force`: register again even when the view is registered with these styles already (React gave it new
-   * props the engine should rebuild its cached per-theme props from; native replaces the entry and prewarms it).
+   * Fabric host view. No native call for a view that is registered with these styles already.
    */
-  register(
-    ref: unknown,
-    styles: ThemedStyles,
-    renderTheme?: string,
-    force = false
-  ) {
+  register(ref: unknown, styles: ThemedStyles, renderTheme?: string) {
     // the same `styles` object is registered by every view of one className: convert it once
     let native = nativeByStyles.get(styles);
 
@@ -456,13 +449,7 @@ export const ShadewindEngine = {
       nativeByStyles.set(styles, native);
     }
 
-    return registerNative(
-      ref,
-      native,
-      renderTheme,
-      styleLabels.get(styles),
-      force
-    );
+    return registerNative(ref, native, renderTheme, styleLabels.get(styles));
   },
   /** Registers with props already converted by toNativeProps (used by the public useThemed). */
   registerRaw(

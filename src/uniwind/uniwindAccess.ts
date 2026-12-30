@@ -42,6 +42,17 @@ export const resolveUncached = (
   return store.resolveStyles(className, props, state, context);
 };
 
+/**
+ * Whether the style of `className` follows data-* props, for a `result` it was resolved to. Uniwind 1.12 and 1.13 say so on the
+ * result; 1.14 only keeps the names on the store.
+ */
+export const readsDataAttributes = (
+  className: string,
+  result: Resolved
+): boolean =>
+  result.hasDataAttributes === true ||
+  getInternals()!.UniwindStore.dataAttributeNames?.has(className) === true;
+
 type Styles = Record<string, unknown>;
 
 /**

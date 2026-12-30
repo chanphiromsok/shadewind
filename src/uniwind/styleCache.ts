@@ -1,6 +1,6 @@
-// A bounded replacement for Uniwind 1.12's style cache (UniwindStore.getStyles, core/native/store.ts), installed on the store instance
+// A bounded replacement for Uniwind's style cache (UniwindStore.getStyles, core/native/store.ts), installed on the store instance
 // like the native resolver (an own property in front of the prototype's method). Same key, same per-theme Maps (`store.cache`), same
-// rule for what is cached (not a result with data attributes), same invalidation (an entry goes when one of its dependencies notifies),
+// rule for what is cached (before 1.14 not a result with data attributes), same invalidation (an entry goes when one of its dependencies notifies),
 // with two differences:
 //
 // - one invalidation listener per dependency, subscribed once, instead of a `UniwindListener.subscribe(..., { once: true })` per entry.
@@ -29,6 +29,8 @@ type Context = {
 type Store = {
   cache: Record<string, Map<string, Result>>;
   runtime: { currentThemeName: string };
+  /** Uniwind 1.14: the data-* props each className reads, filled by resolveStyles. It caches those styles too, keyed by the values. */
+  dataAttributeNames?: Map<string, string[]>;
   resolveStyles: (
     className: string,
     props: unknown,
@@ -48,6 +50,25 @@ type Listener = {
 };
 
 export const STYLE_CACHE_LIMIT = 4096;
+
+// '' on 1.12 and 1.13 (no `dataAttributeNames`: their styles with data attributes are not cached at all)
+const dataKey = (
+  store: Store,
+  className: string,
+  componentProps: unknown
+): string => {
+  const names = store.dataAttributeNames?.get(className);
+
+  return names === undefined
+    ? ''
+    : JSON.stringify(
+        names.map(
+          (name) =>
+            (componentProps as Record<string, unknown> | undefined)?.[name] ??
+            null
+        )
+      );
+};
 
 let installed = false;
 
@@ -99,8 +120,8 @@ export function installBoundedStyleCache(
     }
 
     const isScopedTheme = uniwindContext.scopedTheme !== null;
-    // Uniwind 1.12's key, character for character
-    const cacheKey = `${className}${state?.isDisabled ?? false}${state?.isFocused ?? false}${state?.isPressed ?? false}${isScopedTheme}${
+    // Uniwind's key, character for character: 1.12's, followed on 1.14 by the values of the data-* props the className reads
+    const baseKey = `${className}${state?.isDisabled ?? false}${state?.isFocused ?? false}${state?.isPressed ?? false}${isScopedTheme}${
       uniwindContext.rtl ?? ''
     }${uniwindContext.variables?.__uniwindVariablesCacheKey ?? ''}`;
     const cache =
@@ -110,7 +131,7 @@ export function installBoundedStyleCache(
       return emptyState;
     }
 
-    const hit = cache.get(cacheKey);
+    const hit = cache.get(baseKey + dataKey(this, className, componentProps));
 
     if (hit !== undefined) {
       return hit;
@@ -129,7 +150,8 @@ export function installBoundedStyleCache(
         cache.delete(cache.keys().next().value!);
       }
 
-      cache.set(cacheKey, result);
+      // made again: the first resolve of a className on 1.14 fills in the names, which changes its key
+      cache.set(baseKey + dataKey(this, className, componentProps), result);
     }
 
     return result;

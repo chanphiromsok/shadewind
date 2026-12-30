@@ -39,7 +39,11 @@ import {
   textIsPlain,
 } from './native';
 import { Text } from './Text';
-import { resolveUncached, stylesByTheme } from './uniwindAccess';
+import {
+  readsDataAttributes,
+  resolveUncached,
+  stylesByTheme,
+} from './uniwindAccess';
 import { cachedPlan, decisions, nudgeUnbound, same } from './useShadewindStyle';
 import { View } from './View';
 
@@ -93,11 +97,8 @@ const TEXT_STATE = { isPressed: false, isDisabled: false };
 // bumped on every Variables notification (updateCSSVariables, and a CSS reload in development, which notifies everything)
 let generation = 0;
 let subscribed = false;
-// the theme of the ref that last attached each view (see engineRefs)
-const attachedWith = new WeakMap<
-  object,
-  { theme: string; themed: ThemedStyles }
->();
+// the styles of the ref that last attached each view (see engineRefs)
+const attachedWith = new WeakMap<object, ThemedStyles>();
 // views a compiled component bound to the engine
 const boundNodes = new WeakSet<object>();
 
@@ -155,7 +156,7 @@ const resolve = (className: string, kind: Kind): Resolved | null => {
   // subscription, most of its cost) would only duplicate it for the life of the app.
   const current = resolveUncached(className, NO_PROPS, state, ROOT_CONTEXT);
 
-  if (current.hasDataAttributes) {
+  if (readsDataAttributes(className, current)) {
     return decide(slow, 'data attributes');
   }
 
@@ -232,11 +233,9 @@ const resolve = (className: string, kind: Kind): Resolved | null => {
 // - first attach: React's props are this render's, of `theme` (the adapter's renderThemeFor rule).
 // - the same theme's ref again: a re-attach (a reveal), which finds whatever the tree holds: no render theme, and no native call
 //   (ShadewindEngine.register returns at once for a view registered with these styles).
-// - another theme's ref: React re-rendered the view after a switch and replaced its props with that theme's. The engine's commit
-//   hook then drops its per-theme props built from the old ones and builds them again only after a registration (prewarm); without
-//   one the next switch builds every such view's props on the JS thread (the 2003-view theme screen went from 2.8 to 7.8 ms per
-//   switch when its parent re-rendered between switches). So the view is registered again (forced: same styles), with no render
-//   theme, as the adapter's views are (their plan object is new after a switch, see useEngineRef).
+// - another theme's ref: React re-rendered the view after a switch and replaced its props with that theme's. The view is registered
+//   with these styles, so no native call either: the commit hook finds the theme's values in the new props and asks for the other
+//   themes' props itself (ThemeHook::walkTree, prewarm).
 const engineRefs = (themed: ThemedStyles, themes: string[]) => {
   const refs: Record<string, (node: unknown) => void> = {};
 
@@ -248,10 +247,10 @@ const engineRefs = (themed: ThemedStyles, themes: string[]) => {
 
       const previous = attachedWith.get(node);
 
-      attachedWith.set(node, { theme, themed });
+      attachedWith.set(node, themed);
 
       // - first attach of the view: React's props are this render's, of `theme` (the adapter's renderThemeFor rule).
-      // - the same styles again: a re-attach (a reveal, no render theme), or a re-render under another theme (forced).
+      // - the same styles again: a re-attach (a reveal), or a re-render under another theme. Registered already: no native call.
       // - other styles (an expression className changed on a mounted view): the old registration is dropped and the view is registered
       //   as a new one, like the adapter's superseded holder (a bare re-registration left the previous className's colour on the view
       //   in the pixel test, scripts/edge-cases.py). No render theme: the engine applies the new styles itself.
@@ -259,13 +258,8 @@ const engineRefs = (themed: ThemedStyles, themes: string[]) => {
 
       if (previous === undefined) {
         registered = engine().register(node, themed, theme);
-      } else if (previous.themed === themed) {
-        registered = engine().register(
-          node,
-          themed,
-          undefined,
-          previous.theme !== theme
-        );
+      } else if (previous === themed) {
+        registered = engine().register(node, themed, undefined);
       } else {
         engine().unregister(node);
         registered = engine().register(node, themed, undefined);
@@ -319,7 +313,7 @@ const wrapperFor = (
       }
 
       // the newest wrapper binds other styles (or none): this view moved on. The same styles under another theme is a re-render of the
-      // same className: the new wrapper's attach registers it again (forced), nothing to drop.
+      // same className: the new wrapper's attach finds it registered, nothing to drop.
       if (
         wrapper.node !== null &&
         instance.current !== wrapper &&

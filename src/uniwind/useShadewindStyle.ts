@@ -2,7 +2,11 @@ import { type Ref, useLayoutEffect, useReducer, useRef } from 'react';
 import { processColor, StyleSheet } from 'react-native';
 import type { ThemedStyles } from '../internal';
 import { getInternals, installUniwind, type Resolved } from './install';
-import { resolveUncached, stylesByTheme } from './uniwindAccess';
+import {
+  readsDataAttributes,
+  resolveUncached,
+  stylesByTheme,
+} from './uniwindAccess';
 
 // Metro's inline requires turn every use of an imported binding into a module lookup at the call site (`_$$_REQUIRE(...)`), once
 // per render of every view. The per-view functions below read them from this object instead, filled once at module load.
@@ -46,9 +50,6 @@ const debugOn = () =>
 export const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 
-// the theme a plan was resolved for: passed at register so C++ knows React's props are already current
-export const renderThemeOf = new WeakMap<object, string>();
-
 // Only a view's first attach is a fresh render of the current props. A re-attach (screen revealed after a freeze, Activity shown
 // again) finds whatever the tree holds now, which the commit hook may have re-themed while the view was unbound: claiming "rendered
 // with the current theme" there makes the engine skip it and the view stays on the old theme. So the render theme is passed once per
@@ -57,7 +58,7 @@ const attachedNodes = new WeakSet<object>();
 
 export const renderThemeFor = (
   node: unknown,
-  themed: object
+  renderTheme: string | undefined
 ): string | undefined => {
   if (typeof node !== 'object' || node === null || attachedNodes.has(node)) {
     return undefined;
@@ -65,21 +66,27 @@ export const renderThemeFor = (
 
   attachedNodes.add(node);
 
-  return renderThemeOf.get(themed);
+  return renderTheme;
 };
 
-type Plan = { themed: ThemedStyles | null; reason: string };
+// `renderTheme`: the theme the plan was resolved for, passed at register so C++ knows React's props are already current.
+type Plan = {
+  themed: ThemedStyles | null;
+  reason: string;
+  renderTheme?: string;
+};
 
-// One `themed` object per distinct per-theme colours (and render theme): every className whose theme-dependent part is `bg-card`
-// shares it, so the native conversion (nativeByStyles), the style id and the native ThemeStyle are made once, and a view that moves to
-// another className with the same colours keeps its binding. Bounded: an evicted set is simply made again (a new style id).
+// One `themed` object per distinct per-theme colours: every className whose theme-dependent part is `bg-card` shares it, so the
+// native conversion (nativeByStyles), the style id and the native ThemeStyle are made once, and a view that moves to another className
+// with the same colours, or that React re-renders under another theme, keeps its binding. Bounded: an evicted set is simply made
+// again (a new style id).
 const INTERN_LIMIT = 512;
 const interned = new Map<string, ThemedStyles>();
 
 const intern = (
   themed: Record<string, Record<string, unknown>>
 ): ThemedStyles => {
-  const key = `${getInternals()!.UniwindStore.runtime.currentThemeName}\u0000${JSON.stringify(themed)}`;
+  const key = JSON.stringify(themed);
   const found = interned.get(key);
 
   if (found) {
@@ -124,7 +131,7 @@ const plan = (
     return decide(null, 'not theme dependent');
   }
 
-  if (current.hasDataAttributes) {
+  if (readsDataAttributes(className, current)) {
     return decide(null, 'data attributes');
   }
 
@@ -172,6 +179,20 @@ const plan = (
     return decide(null, `unsupported: ${unsupported.join(',')}`);
   }
 
+  // Uniwind 1.14's platform-color(): an object, not a colour string. It carries the appearance it was resolved in and React Native
+  // reads it when React sends it, so a copy made ahead for another theme would be wrong: React keeps these.
+  const platformColor = themes.some((theme) =>
+    differing.some((key) => {
+      const value = perTheme[theme]![key];
+
+      return typeof value === 'object' && value !== null;
+    })
+  );
+
+  if (platformColor) {
+    return decide(null, 'unsupported: platform color');
+  }
+
   // `light:bg-x` defines the background in one theme only; in the others it is simply not painted. An unset background is
   // transparent, so that is a value the engine can apply. (An unset colour or border colour has platform defaults: not folded.)
   for (const theme of themes) {
@@ -201,13 +222,11 @@ const plan = (
 
   const themed = intern(fresh);
 
-  renderThemeOf.set(themed, renderTheme);
-
   if (__DEV__ && themed === (fresh as unknown)) {
     engine().label(themed, `className: "${className}"`);
   }
 
-  return decide(themed, 'engine');
+  return { ...decide(themed, 'engine'), renderTheme };
 };
 
 // The store returns the same object for the same className / state / theme (and a new one after it invalidates its cache), so a
@@ -226,6 +245,8 @@ export const cachedPlan = (
   if (
     !className ||
     context.scopedTheme !== null ||
+    // 1.12 and 1.13 mark the result; 1.14 does not, and there the plan cached per result already says 'data attributes' (the store
+    // caches one result per value). No lookup here: this runs on every render of every styled view.
     current.hasDataAttributes ||
     debugOn()
   ) {
@@ -527,6 +548,7 @@ export const useShadewindStyle = (
   return {
     style: unbinding ? nudgeUnbound(current.styles) : current.styles,
     themed: planned.themed,
+    renderTheme: planned.renderTheme,
     unbinding,
     onRegisterFailed: warnUnbound,
     accentColor,
@@ -546,6 +568,8 @@ type RefHolder = {
   themed: ThemedStyles | null;
   user: Ref<unknown> | undefined;
   depsKey: string;
+  // the theme of the last render, for a view that attaches for the first time (renderThemeFor)
+  renderTheme: string | undefined;
   ref: EngineRef;
   // a later render bound the view to other styles, or to none: this holder's detach unbinds
   superseded: boolean;
@@ -567,6 +591,7 @@ const makeHolder = (
     themed,
     user,
     depsKey: depsKey(deps),
+    renderTheme: undefined,
     superseded: false,
     ref: null as unknown as EngineRef,
   };
@@ -591,7 +616,9 @@ const makeHolder = (
       }
 
       // a re-attach of the same view (Suspense/Activity reveal) is already registered: register() returns at once
-      if (engine().register(node, themed, renderThemeFor(node, themed))) {
+      const renderTheme = renderThemeFor(node, holder.renderTheme);
+
+      if (engine().register(node, themed, renderTheme)) {
         registered = node;
       } else {
         onRegisterFailed?.();
@@ -663,6 +690,7 @@ export const NO_DEPS: number[] = [];
 /** What useShadewindStyle returns and the ref needs. */
 type Styled = {
   themed: ThemedStyles | null;
+  renderTheme?: string;
   onRegisterFailed?: () => void;
   deps: number[];
   rerender: () => void;
@@ -715,6 +743,8 @@ export const useEngineRef = (
       styled.rerender
     );
   }
+
+  h.renderTheme = styled.renderTheme;
   /* eslint-enable react-hooks/immutability */
 
   return h.ref;

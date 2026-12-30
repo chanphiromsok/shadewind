@@ -5,7 +5,8 @@ usage: scripts/edge-cases.py <udid> <oracle.app> <other.app> [<other.app> ...]
 With two or more other builds the last is also compared with the one before it (list the adapter, then the precompiled build).
 
 Each build is installed, launched with `-edgeCases 1` and screenshotted about every 0.7 s while the screen steps through its seven
-phases (28 s). The phase of a screenshot is read from the squares in its header, and the last screenshot of each phase is kept. Every
+phases (28 s). The phase of a screenshot is read from the squares in its header, and the middle screenshot of each phase is kept (the
+engine repaints before React redraws the header, so the last one can already show the next theme). Every
 grid cell of every other build is compared with the oracle's (the first build: plain Uniwind) in every phase; a cell is reported when
 more than 0.3 % of its pixels differ by more than 24 in any channel.
 """
@@ -21,7 +22,7 @@ from PIL import Image, ImageChops
 
 BUNDLE = 'org.reactjs.native.example.RealWorld'
 PHASES = 7
-COLS, ROWS = 4, 7
+COLS, ROWS = 4, 9
 SCALE = 3  # screenshot pixels per point (iPhone 17 Pro)
 PHASE_S = 4.0
 CELL_H = 84 * SCALE
@@ -62,16 +63,16 @@ def capture(udid, app, out):
         n += 1
         time.sleep(0.2)
 
-    last = {}
+    shots = {}
 
     for path in sorted(glob.glob(f'{out}/*.png')):
         img = Image.open(path).convert('RGB')
         phase = phase_of(img)
 
         if phase >= 0:
-            last[phase] = (path, img)
+            shots.setdefault(phase, []).append((path, img))
 
-    return last
+    return {phase: taken[len(taken) // 2] for phase, taken in shots.items()}
 
 
 def cell_box(i, width):

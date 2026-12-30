@@ -38,6 +38,10 @@ See [PRECOMPILE.md](PRECOMPILE.md) for the mechanism.
   resolver**: Uniwind 1.13 compiles each style to a `matches()` function and drops the condition fields the table builder reads, so the resolver reports
   `failed` with that reason and Uniwind resolves every class itself.
 - On 1.13.0 the memory soak (80,000 distinct classNames) matches 1.12: plain Uniwind 137 to 290 MB, the adapter 98 to 81 MB, precompile 94 to 76 MB.
+- **1.14.x** (tested on 1.14.1, edge-case screen on the iOS simulator; Android and the memory soak not run): the same as 1.13, no native
+  class resolver. Its `platform-color()` values are objects, so a view whose
+  themes differ in one is re-rendered by React on a switch instead of painted by the engine. Its `line-break` / `word-break` utilities
+  become `Text` props from React Native 0.89, outside shadewind's range, and shadewind's `Text` does not pass them.
 - **Any other version:** the engine turns itself off (plain Uniwind) and says so.
 - A Uniwind patch inside a tested minor can still change behaviour (1.12.1 and 1.12.2 changed how competing styles are ranked); a check against newly
   published versions is planned.
@@ -62,7 +66,8 @@ See [PRECOMPILE.md](PRECOMPILE.md) for the mechanism.
 
 - Up to 6 themes, and every theme must define every key a view registers.
 - No state variants (such as `active:`) and no scoped themes on the fast path; those views are not registered and re-render on a theme switch like plain Uniwind's.
-
+- A switch recolours a `<Text>` by colour: a nested `<Text>` with a fixed colour equal to the outer text's colour in the theme being left
+  is recoloured with it.
 
 ## How well it is tested
 
